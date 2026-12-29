@@ -111,13 +111,6 @@
   .session-limit { font-size: 10px; color: #aaa; }
   .session-count.alarm { color: var(--accent); }
 
-  /* Receipt */
-  .receipt-cell { display: flex; align-items: center; justify-content: center; gap: 4px; flex-wrap: wrap; }
-  .receipt-thumb { width: 26px; height: 26px; border-radius: 3px; object-fit: cover; cursor: pointer; border: 1px solid var(--border); transition: transform 0.12s; }
-  .receipt-thumb:hover { transform: scale(1.15); border-color: var(--accent2); }
-  .receipt-add-btn { background: none; border: 1.5px dashed var(--border); border-radius: 3px; width: 26px; height: 26px; cursor: pointer; font-size: 12px; color: #aaa; display: flex; align-items: center; justify-content: center; transition: all 0.1s; }
-  .receipt-add-btn:hover { border-color: var(--accent2); color: var(--accent2); }
-  .receipt-input { display: none; }
 
   .btn { padding: 7px 14px; border-radius: var(--radius); border: none; cursor: pointer; font-family: inherit; font-size: 12px; font-weight: 600; transition: all 0.12s; }
   .btn-primary { background: var(--ink); color: #fff; }
@@ -156,7 +149,6 @@
   .history-content { padding: 9px 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
   .history-item { font-size: 12px; }
   .history-item strong { color: #666; font-size: 10px; font-weight: 700; letter-spacing: 0.3px; display: block; margin-bottom: 1px; }
-  .history-receipts { padding: 7px 12px; display: flex; gap: 6px; flex-wrap: wrap; border-top: 1px solid var(--border); }
   .no-history { text-align: center; padding: 36px; color: #aaa; font-size: 13px; }
 
   .home-card { background: #fff; border: 1.5px solid var(--border); border-radius: var(--radius); padding: 14px 18px; cursor: pointer; transition: all 0.15s; display: flex; align-items: center; gap: 14px; }
@@ -189,7 +181,6 @@
   .att-보강 { color: var(--gold); font-weight: 700; }
 
   .no-class-msg { background: var(--cream); border: 1.5px dashed var(--border); border-radius: var(--radius); padding: 20px; text-align: center; color: #888; font-size: 13px; margin-top: 10px; }
-  .receipt-preview { max-width: 100%; max-height: 70vh; border-radius: 6px; display: block; margin: 0 auto; }
 
   ::-webkit-scrollbar { width: 4px; height: 4px; }
   ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 10px; }
@@ -274,7 +265,7 @@
 <header>
   <div class="logo-wrap">
     <div class="logo-main">Top<span>Class</span></div>
-    <div class="logo-sub">입시영어 학원 관리 <span style="font-size:11px;opacity:0.7">v34</span></div>
+    <div class="logo-sub">입시영어 학원 관리 <span style="font-size:11px;opacity:0.7">ver1</span></div>
   </div>
   <div class="header-nav">
     <button class="nav-btn active" id="navCalendar" onclick="setView('calendar')">📅 캘린더</button>
@@ -284,6 +275,7 @@
     <button class="nav-btn" id="navDashboard" onclick="setView('dashboard')">📊 현황판</button>
     <button class="nav-btn-gold" onclick="exportReceipts()">🧾 영수증 출력</button>
     <button class="nav-btn" onclick="openBroadcastModal()" style="border-color:rgba(255,255,255,0.3)">📱 공지 문자</button>
+    <button class="nav-btn" onclick="openHolidayModal()" style="border-color:rgba(255,255,255,0.3)">🗓️ 휴강 안내</button>
     <button class="nav-btn" onclick="syncFromCloud()" style="border-color:rgba(255,255,255,0.3)">☁️ 동기화</button>
   </div>
 </header>
@@ -328,7 +320,7 @@ const SOLAPI_CONFIG = {
 
 // 솔라피 발신번호 설정 저장/불러오기
 function getSolapiFrom() { return localStorage.getItem('tc_solapi_from') || ''; }
-function setSolapiFrom(num) { localStorage.setItem('tc_solapi_from', num); }
+function setSolapiFrom(num) { localStorage.setItem('tc_solapi_from', num); cloudSaveSetting('solapiFrom', num); }
 
 // HMAC-SHA256 서명 생성 (솔라피 인증)
 async function makeSignature(apiSecret, date) {
@@ -484,16 +476,82 @@ function pickClassIcon() {
   return free || CLASS_ICON_PALETTE[Math.floor(Math.random()*CLASS_ICON_PALETTE.length)];
 }
 
-// 15:00~23:00, 30분 단위 시간 옵션 생성
+// 08:00~23:50, 10분 단위 시간 옵션 생성 (목록에 없는 기존 시간도 그대로 선택되게)
 function timeOptions(selected) {
+  const list = [];
+  for (let h=8; h<=23; h++) for (let m=0; m<60; m+=10)
+    list.push(`${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`);
+  if (selected && !list.includes(selected)) { list.push(selected); list.sort(); }
   let opts = '<option value="">선택</option>';
-  for (let h=15; h<=23; h++) {
-    for (let m of [0,30]) {
-      const t = `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`;
-      opts += `<option value="${t}" ${selected===t?'selected':''}>${t}</option>`;
-    }
-  }
+  for (const t of list) opts += `<option value="${t}" ${selected===t?'selected':''}>${t}</option>`;
   return opts;
+}
+// "15:00~17:00"처럼 시간 하나로만 된 형식인지 ("월수금 20:00~22:00 / 토 ..." 같은 건 아님)
+function isSimpleTime(time) { return /^\d{2}:\d{2}(~\d{2}:\d{2})?$/.test((time||'').trim()); }
+
+// ── 요일별 시간 ──
+// 저장 형식: 모든 요일이 같으면 "20:00~22:00", 다르면 "수금 20:00~22:00 / 토 20:40~22:40"
+const DOW_ORDER = [1,2,3,4,5,6,0], DOW_CH = '일월화수목금토';
+// 시간 글자 → { 요일번호: '20:00~22:00' }  (모르는 형식이면 null)
+function parseDayTimes(time, days) {
+  const map = {};
+  const t = (time || '').trim();
+  if (!t) return map;
+  for (const part of t.split('/').map(x => x.trim()).filter(Boolean)) {
+    const m = part.match(/^([일월화수목금토]*)\s*(\d{2}:\d{2}(?:~\d{2}:\d{2})?)$/);
+    if (!m) return null;
+    const ds = m[1] ? [...m[1]].map(ch => DOW_CH.indexOf(ch)) : days;
+    ds.forEach(d => { map[d] = m[2]; });
+  }
+  return map;
+}
+// { 요일번호: 시간 } → 시간 글자
+function buildDayTimes(map, days) {
+  const ord = DOW_ORDER.filter(d => days.includes(d));
+  const vals = ord.map(d => map[d] || '');
+  if (vals.every(v => v === vals[0])) return vals[0] || '';
+  const groups = [];
+  for (const d of ord) {
+    const v = map[d] || '';
+    let g = groups.find(g => g.v === v);
+    if (!g) { g = { v, ds: [] }; groups.push(g); }
+    g.ds.push(d);
+  }
+  return groups.filter(g => g.v).map(g => g.ds.map(d => DOW_CH[d]).join('') + ' ' + g.v).join(' / ');
+}
+// 그 요일의 수업 시간만 (화면 표시용)
+function timeForDay(time, dow) {
+  const t = (time || '').trim();
+  if (!t || isSimpleTime(t)) return t;
+  const map = parseDayTimes(t, [0,1,2,3,4,5,6]);
+  return (map && map[dow]) ? map[dow] : t;
+}
+// 반 개설 창: "요일마다 시간이 달라요" 칸 그리기
+let __cmDayTimes = {};
+function renderPerDayTimes() {
+  const on = document.getElementById('cm_perday').checked;
+  document.getElementById('cm_base_s').style.display = on ? 'none' : '';
+  document.getElementById('cm_base_e').style.display = on ? 'none' : '';
+  const box = document.getElementById('cm_perday_box');
+  if (!on) { box.innerHTML = ''; return; }
+  const days = [...document.querySelectorAll('.cm_dow:checked')].map(cb => parseInt(cb.value));
+  const base = { s: document.getElementById('cm_start').value, e: document.getElementById('cm_end').value };
+  // 이미 고른 값은 다시 그려도 유지
+  DOW_ORDER.forEach(d => {
+    const s = document.getElementById('cm_s_' + d), e = document.getElementById('cm_e_' + d);
+    if (s) __cmDayTimes[d] = (s.value && e.value) ? `${s.value}~${e.value}` : s.value;
+  });
+  const ord = DOW_ORDER.filter(d => days.includes(d));
+  if (!ord.length) { box.innerHTML = '<div style="font-size:11px;color:#aaa;margin-top:6px">위에서 수업 요일을 먼저 골라주세요.</div>'; return; }
+  box.innerHTML = ord.map(d => {
+    const t = __cmDayTimes[d] || (base.s && base.e ? `${base.s}~${base.e}` : base.s);
+    return `<div style="display:flex;align-items:center;gap:8px;margin-top:6px">
+      <span style="width:22px;font-weight:700;color:${d===0?'#e05':d===6?'var(--accent2)':'#333'}">${DOW_CH[d]}</span>
+      <select class="form-input" id="cm_s_${d}" style="flex:1">${timeOptions(parseTimeStart(t) || (t && !t.includes('~') ? t : ''))}</select>
+      <span>~</span>
+      <select class="form-input" id="cm_e_${d}" style="flex:1">${timeOptions(parseTimeEnd(t))}</select>
+    </div>`;
+  }).join('');
 }
 
 const DOW_LABELS = [['일',0],['월',1],['화',2],['수',3],['목',4],['금',5],['토',6]];
@@ -501,12 +559,10 @@ const DOW_LABELS = [['일',0],['월',1],['화',2],['수',3],['목',4],['금',5],
 // 반 개설/관리 메인 모달
 function openClassManager(editName=null) {
   const editing = editName ? CLASS_CONFIG[editName] : null;
-  const isCustom = editName ? (editName in customClasses) : false;
-
-  // 커스텀 반 목록 (관리 가능한 것들)
-  const customList = Object.keys(customClasses);
-  const customListHtml = customList.length
-    ? customList.map(name=>{
+  // 전체 반 목록 (모두 구글 시트에 저장됨)
+  const classList = CLASS_NAMES.filter(n => !CLASS_CONFIG[n].missing);
+  const customListHtml = classList.length
+    ? classList.map(name=>{
         const c = CLASS_CONFIG[name];
         const cnt = students.filter(s=>s.cls===name).length;
         return `<div style="display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border:1.5px solid var(--border);border-radius:6px;margin-bottom:6px">
@@ -516,11 +572,11 @@ function openClassManager(editName=null) {
           </div>
           <div style="display:flex;gap:5px">
             <button class="btn btn-sm btn-outline" onclick="openClassManager('${name}')">수정</button>
-            <button class="btn btn-sm btn-danger" onclick="deleteCustomClass('${name}')">삭제</button>
+            ${cnt ? `<span style="font-size:11px;color:#aaa;align-self:center">학생 있음</span>` : `<button class="btn btn-sm btn-danger" onclick="deleteCustomClass('${name}')">삭제</button>`}
           </div>
         </div>`;
       }).join('')
-    : '<div style="font-size:12px;color:#aaa;padding:8px">아직 직접 만든 반이 없어요.</div>';
+    : '<div style="font-size:12px;color:#aaa;padding:8px">아직 만든 반이 없어요.</div>';
 
   document.getElementById('modalTitle').textContent = editName ? `✏️ 반 수정 — ${editName}` : '➕ 반 개설';
   document.getElementById('modalBody').innerHTML = `
@@ -538,17 +594,24 @@ function openClassManager(editName=null) {
             ${DOW_LABELS.map(([lbl,d])=>`
               <label style="display:flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer;font-size:12px;font-weight:600">
                 <span style="color:${d===0?'#e05':d===6?'var(--accent2)':'#333'}">${lbl}</span>
-                <input type="checkbox" class="cm_dow" value="${d}" ${editing&&editing.days.includes(d)?'checked':''} style="width:16px;height:16px">
+                <input type="checkbox" class="cm_dow" value="${d}" ${editing&&editing.days.includes(d)?'checked':''} style="width:16px;height:16px" onchange="if(document.getElementById('cm_perday').checked)renderPerDayTimes()">
               </label>`).join('')}
           </div>
         </div>
-        <div class="form-group">
+        <div class="form-group" id="cm_base_s">
           <label>시작 시간</label>
           <select class="form-input" id="cm_start">${timeOptions(editing?parseTimeStart(editing.time):'')}</select>
         </div>
-        <div class="form-group">
+        <div class="form-group" id="cm_base_e">
           <label>종료 시간</label>
           <select class="form-input" id="cm_end">${timeOptions(editing?parseTimeEnd(editing.time):'')}</select>
+        </div>
+        <div class="form-group full" style="margin-top:-4px">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:600;text-transform:none;letter-spacing:0">
+            <input type="checkbox" id="cm_perday" onchange="renderPerDayTimes()" style="width:15px;height:15px"> 요일마다 시간이 달라요
+          </label>
+          <div id="cm_perday_box"></div>
+          ${editing && editing.time && parseDayTimes(editing.time, editing.days) === null ? `<span style="font-size:11px;color:#a06a00">※ 지금 저장된 시간: <b>${editing.time}</b> — 시작·종료 시간을 바꾸지 않으면 이 글자 그대로 유지돼요</span>` : ''}
         </div>
         <div class="form-group">
           <label>결제주기 (회) *</label>
@@ -567,10 +630,20 @@ function openClassManager(editName=null) {
     </div>
     <hr style="border:none;border-top:1.5px solid var(--border);margin:18px 0">
     <div>
-      <div style="font-size:11px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#666;margin-bottom:8px">내가 만든 반 관리</div>
+      <div style="font-size:11px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#666;margin-bottom:8px">반 목록 관리</div>
       ${customListHtml}
-      <div style="font-size:11px;color:#aaa;margin-top:8px">※ 기본 반(초등 월수반 등)은 여기서 수정·삭제할 수 없어요.</div>
+      <div style="font-size:11px;color:#aaa;margin-top:8px">※ 반 정보는 구글 시트(classes 탭)에 저장돼요. 학생이 배정된 반은 학생을 다른 반으로 옮기거나 퇴원 처리한 뒤 삭제할 수 있어요.</div>
     </div>`;
+  // 요일마다 시간이 다른 반이면 '요일마다 시간이 달라요'를 켠 채로 연다
+  __cmDayTimes = {};
+  if (editing && editing.time) {
+    const map = parseDayTimes(editing.time, editing.days);
+    if (map) {
+      __cmDayTimes = map;
+      const vals = editing.days.map(d => map[d] || '');
+      if (new Set(vals).size > 1) { document.getElementById('cm_perday').checked = true; renderPerDayTimes(); }
+    }
+  }
   document.getElementById('modalOverlay').classList.add('open');
 }
 
@@ -605,19 +678,42 @@ function saveCustomClass(editName) {
   const fee = parseInt(document.getElementById('cm_fee').value);
   if (isNaN(fee)) { alert('수업료를 입력해주세요!'); return; }
 
-  const time = (start && end) ? `${start}~${end}` : (start || '');
-
-  if (editName) {
-    // 수정: 기존 색상/아이콘 유지
-    const prev = customClasses[editName];
-    customClasses[editName] = { color:prev.color, days, icon:prev.icon, time, limit, fee };
+  const perDay = document.getElementById('cm_perday')?.checked;
+  let time;
+  if (perDay) {
+    const map = {};
+    for (const d of days) {
+      const ps = document.getElementById('cm_s_' + d)?.value || '', pe = document.getElementById('cm_e_' + d)?.value || '';
+      if (ps && pe && pe <= ps) { alert(`${DOW_CH[d]}요일 종료 시간이 시작 시간보다 빨라요!`); return; }
+      map[d] = (ps && pe) ? `${ps}~${pe}` : ps;
+    }
+    time = buildDayTimes(map, days);
   } else {
-    // 신규
-    customClasses[name] = { color:pickClassColor(), days, icon:pickClassIcon(), time, limit, fee };
+    if (start && end && end <= start) { alert('종료 시간이 시작 시간보다 빨라요!'); return; }
+    time = (start && end) ? `${start}~${end}` : (start || '');
+    // 수정할 때 요일·시간을 건드리지 않았으면 원래 시간 글자를 그대로 둔다 ("금 17:00~18:30" 같은 글자 유지)
+    if (editName) {
+      const prev = CLASS_CONFIG[editName] || {}, prevTime = prev.time || '';
+      const sameDays = JSON.stringify([...(prev.days||[])].sort()) === JSON.stringify([...days].sort());
+      if (sameDays && start === parseTimeStart(prevTime) && end === parseTimeEnd(prevTime)) time = prevTime;
+    }
   }
 
-  saveCustomClasses(customClasses);
-  rebuildClassConfig();
+  const cfg = { ...CLASS_CONFIG };
+  if (editName) {
+    // 수정: 기존 색상/아이콘 유지
+    const prev = CLASS_CONFIG[editName] || {};
+    cfg[editName] = { color:prev.color||pickClassColor(), days, icon:prev.icon||pickClassIcon(), time, limit, fee };
+  } else {
+    // 신규
+    cfg[name] = { color:pickClassColor(), days, icon:pickClassIcon(), time, limit, fee };
+  }
+  const saved = cfg[editName || name];
+  Object.keys(cfg).forEach(k => { if (cfg[k].missing) delete cfg[k]; });
+  setClassConfig(cfg);
+  apiPost({ action:'saveClass', name: editName || name, ...saved })
+    .then(r => { if (r && r.error) throw new Error(r.error); })
+    .catch(() => showSyncStatus('⚠️ 반 저장 실패 — 인터넷 연결을 확인하고 다시 저장해주세요', '#c8401a'));
   closeModalDirect();
   showSyncStatus(`✅ "${name}" 반이 ${editName?'수정':'개설'}됐어요!`, '#1e7a4a');
 
@@ -630,13 +726,15 @@ function saveCustomClass(editName) {
 
 function deleteCustomClass(name) {
   const cnt = students.filter(s=>s.cls===name).length;
-  let msg = `"${name}" 반을 삭제할까요?`;
-  if (cnt > 0) msg += `\n\n⚠️ 이 반에 배정된 학생이 ${cnt}명 있어요.\n삭제해도 학생 자체는 남지만, 배정 반이 없어진 상태가 됩니다.\n(학생을 다른 반으로 옮긴 뒤 삭제하는 걸 권장해요.)`;
-  if (!confirm(msg)) return;
+  if (cnt > 0) { alert(`"${name}" 반에 학생이 ${cnt}명 있어서 삭제할 수 없어요.\n학생을 다른 반으로 옮기거나 퇴원 처리한 뒤 삭제해주세요.`); return; }
+  if (!confirm(`"${name}" 반을 삭제할까요?\n(지난 출결 기록은 시트에 그대로 남아요)`)) return;
 
-  delete customClasses[name];
-  saveCustomClasses(customClasses);
-  rebuildClassConfig();
+  const cfg = { ...CLASS_CONFIG };
+  delete cfg[name];
+  Object.keys(cfg).forEach(k => { if (cfg[k].missing) delete cfg[k]; });
+  setClassConfig(cfg);
+  apiPost({ action:'deleteClass', name })
+    .catch(() => showSyncStatus('⚠️ 반 삭제 저장 실패 — 인터넷 연결을 확인해주세요', '#c8401a'));
   showSyncStatus(`🗑️ "${name}" 반이 삭제됐어요.`, '#c9972a');
   openClassManager(); // 목록 갱신
   renderCalendar(); renderClassChips();
@@ -712,8 +810,263 @@ async function doBroadcastSMS() {
 }
 
 // ═══════════════════════════════════════
+// v38: 월별 휴강 안내 문자
+// 휴강일을 등록해 두면(구글시트 settings 'holidays'에 저장),
+// 달을 고르고 반마다 그 반 수업 요일에 걸리는 휴강일만 골라 문자를 만들어 줌
+// ═══════════════════════════════════════
+var holidays = load('tc_holidays', []);   // [{date:'2027-01-09', reason:'원장 출장', classes:['*'] 또는 ['토요반 초등', ...]}]
+let holidayMonth = '';
+
+function saveHolidays() {
+  holidays.sort((a, b) => a.date.localeCompare(b.date));
+  save('tc_holidays', holidays);
+  cloudSaveSetting('holidays', JSON.stringify(holidays));
+}
+function holidayDow(ds) {
+  const [y, m, d] = ds.split('-').map(Number);
+  return new Date(y, m - 1, d).getDay();
+}
+function holidayLabel(ds) {
+  const [y, m, d] = ds.split('-').map(Number);
+  return `${m}/${d}(${['일','월','화','수','목','금','토'][holidayDow(ds)]})`;
+}
+function activeClassesWithStudents() {
+  return CLASS_NAMES.filter(c => students.some(s => s.cls === c));
+}
+// 그 반에 해당하는 그 달 휴강일
+function classHolidaysInMonth(cls, ym) {
+  const cfg = CLASS_CONFIG[cls] || {};
+  const days = cfg.days || [];
+  return holidays.filter(h => h.date.startsWith(ym)
+    && (h.classes.includes('*') || h.classes.includes(cls))
+    && (h.classes.includes(cls) || days.includes(holidayDow(h.date))));
+}
+function holidayMsgFor(cls, ym) {
+  const m = +ym.split('-')[1];
+  const list = classHolidaysInMonth(cls, ym);
+  const head = `[탑클래스 입시영어] ${m}월 휴강 안내\n\n안녕하세요, 탑클래스 입시영어입니다.\n`;
+  const tail = `\n\n궁금하신 점은 편하게 연락 주세요. 감사합니다.`;
+  if (!list.length) return head + `${m}월은 휴강 없이 정상 수업합니다.` + tail;
+  const lines = list.map(h => `• ${holidayLabel(h.date)}${h.reason ? ' ' + h.reason : ''}`).join('\n');
+  return head + `${m}월 휴강 일정을 안내드립니다.\n\n${lines}\n\n휴강일 외에는 정상 수업합니다.` + tail;
+}
+
+function openHolidayModal() {
+  if (!holidayMonth) {
+    const d = new Date(); d.setMonth(d.getMonth() + 1);
+    holidayMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  }
+  document.getElementById('modalTitle').textContent = '🗓️ 월별 휴강 안내 문자';
+  renderHolidayModal();
+  document.getElementById('modalOverlay').classList.add('open');
+}
+
+function renderHolidayModal() {
+  const ym = holidayMonth;
+  const monthList = holidays.filter(h => h.date.startsWith(ym));
+  const classes = activeClassesWithStudents();
+  const hRows = monthList.length ? monthList.map(h => {
+    const idx = holidays.indexOf(h);
+    const who = h.classes.includes('*') ? '전체 반' : h.classes.join(', ');
+    return `<div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);font-size:13px">
+      <strong style="min-width:70px">${holidayLabel(h.date)}</strong>
+      <span style="flex:1">${h.reason || ''} <span style="color:#888;font-size:11px">· ${who}</span></span>
+      <button class="btn btn-outline btn-sm" onclick="deleteHoliday(${idx})">삭제</button>
+    </div>`;
+  }).join('') : '<div style="font-size:12px;color:#aaa;padding:6px 0">이 달에 등록된 휴강일이 없어요</div>';
+
+  const classChecks = classes.map(c =>
+    `<label style="display:inline-flex;align-items:center;gap:4px;margin:0 10px 6px 0;font-size:12px;cursor:pointer">
+      <input type="checkbox" class="hol-cls" value="${c}"> ${CLASS_CONFIG[c].icon} ${c}</label>`).join('');
+
+  const preview = classes.map(c => {
+    const list = classHolidaysInMonth(c, ym);
+    const targets = students.filter(s => s.cls === c && s.contact);
+    const noContact = students.filter(s => s.cls === c && !s.contact);
+    const has = list.length > 0;
+    return `<div style="border:1.5px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:10px">
+      <label style="display:flex;align-items:center;gap:6px;font-weight:700;font-size:13px;cursor:pointer">
+        <input type="checkbox" class="hol-send" value="${c}" ${has ? 'checked' : ''} onchange="updateHolidayTargetInfo()" style="width:15px;height:15px">
+        ${CLASS_CONFIG[c].icon} ${c}
+        <span style="font-weight:400;font-size:11px;color:${has ? 'var(--accent)' : '#888'}">${has ? '휴강 ' + list.length + '일' : '휴강 없음'} · 대상 ${targets.length}명${noContact.length ? ' (연락처 없음: ' + noContact.map(s => s.name).join(', ') + ')' : ''}</span>
+      </label>
+      <textarea class="memo-input hol-text" data-cls="${c}" rows="7" style="margin-top:8px;width:100%;padding:10px;font-size:12px;line-height:1.7">${holidayMsgFor(c, ym)}</textarea>
+    </div>`;
+  }).join('');
+
+  document.getElementById('modalBody').innerHTML = `
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
+      <label style="font-size:12px;font-weight:700;color:#666">안내할 달</label>
+      <input type="month" value="${ym}" onchange="holidayMonth=this.value;renderHolidayModal()" style="padding:6px 8px;border:1.5px solid var(--border);border-radius:6px">
+    </div>
+
+    <div style="font-size:11px;font-weight:700;letter-spacing:0.8px;color:#666;margin-bottom:4px">① 휴강일 등록</div>
+    <div style="padding:10px 12px;border:1.5px solid var(--border);border-radius:8px;margin-bottom:14px">
+      ${hRows}
+      <div style="display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap">
+        <input type="date" id="holDate" style="padding:6px 8px;border:1.5px solid var(--border);border-radius:6px">
+        <input type="text" id="holReason" placeholder="사유 (예: 설 연휴) — 비워도 돼요" style="flex:1;min-width:160px;padding:6px 8px;border:1.5px solid var(--border);border-radius:6px">
+      </div>
+      <div style="margin-top:8px">
+        <label style="display:inline-flex;align-items:center;gap:4px;margin:0 10px 6px 0;font-size:12px;font-weight:700;cursor:pointer">
+          <input type="checkbox" id="holAll" checked onchange="document.querySelectorAll('.hol-cls').forEach(cb=>cb.disabled=this.checked)"> 전체 반 (그날 수업 있는 반 모두)</label><br>
+        ${classChecks}
+      </div>
+      <button class="btn btn-success btn-sm" style="margin-top:6px" onclick="addHoliday()">+ 휴강일 추가</button>
+    </div>
+
+    <div style="font-size:11px;font-weight:700;letter-spacing:0.8px;color:#666;margin-bottom:4px">② 반별 문자 (수정 가능 · 휴강 있는 반만 기본 선택)</div>
+    ${preview}
+    <div id="holTargetInfo" style="font-size:12px;color:#666;margin:6px 0 12px"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button class="btn btn-outline" onclick="closeModalDirect()">닫기</button>
+      <button class="btn btn-success" onclick="sendHolidaySMS()">📱 선택한 반에 발송</button>
+    </div>`;
+  document.querySelectorAll('.hol-cls').forEach(cb => cb.disabled = true);
+  updateHolidayTargetInfo();
+}
+
+function addHoliday() {
+  const date = document.getElementById('holDate').value;
+  if (!date) { alert('휴강 날짜를 골라주세요!'); return; }
+  const reason = document.getElementById('holReason').value.trim();
+  let classes = ['*'];
+  if (!document.getElementById('holAll').checked) {
+    classes = [...document.querySelectorAll('.hol-cls:checked')].map(cb => cb.value);
+    if (!classes.length) { alert('휴강하는 반을 골라주세요!'); return; }
+  }
+  holidays.push({ date, reason, classes });
+  saveHolidays();
+  holidayMonth = date.slice(0, 7);
+  renderHolidayModal();
+  showSyncStatus('✅ 휴강일 저장', '#1e7a4a');
+}
+
+function deleteHoliday(idx) {
+  const h = holidays[idx];
+  if (!h || !confirm(`${holidayLabel(h.date)} 휴강일을 지울까요?`)) return;
+  holidays.splice(idx, 1);
+  saveHolidays();
+  renderHolidayModal();
+}
+
+function updateHolidayTargetInfo() {
+  const sel = [...document.querySelectorAll('.hol-send:checked')].map(cb => cb.value);
+  const n = students.filter(s => sel.includes(s.cls) && s.contact).length;
+  const el = document.getElementById('holTargetInfo');
+  if (el) el.innerHTML = `📞 발송 대상: <strong>${sel.length}개 반 · ${n}명</strong>`;
+}
+
+async function sendHolidaySMS() {
+  const sel = [...document.querySelectorAll('.hol-send:checked')].map(cb => cb.value);
+  if (!sel.length) { alert('보낼 반을 골라주세요!'); return; }
+  const jobs = [];
+  for (const c of sel) {
+    const box = document.querySelector(`.hol-text[data-cls="${CSS.escape(c)}"]`);
+    const text = box ? box.value.trim() : '';
+    if (!text) continue;
+    students.filter(s => s.cls === c && s.contact).forEach(s => jobs.push({ s, c, text }));
+  }
+  if (!jobs.length) { alert('발송 대상이 없어요! 연락처를 먼저 입력해주세요.'); return; }
+  if (!confirm(`${sel.length}개 반 · ${jobs.length}명에게 휴강 안내 문자를 발송할까요?`)) return;
+  closeModalDirect();
+  let ok = 0, fail = 0;
+  for (const j of jobs) {
+    const result = await sendSolapiSMS(j.s.contact, j.text);
+    if (result.success) { ok++; logSMS(j.s.id, '휴강 안내', j.text, j.c); }
+    else fail++;
+    await new Promise(r => setTimeout(r, 300));
+  }
+  showSyncStatus(`✅ ${ok}명 발송 완료${fail > 0 ? ` / ❌ ${fail}명 실패` : ''}`, ok > 0 ? '#1e7a4a' : '#c8401a');
+}
+
+// ═══════════════════════════════════════
 // GOOGLE APPS SCRIPT 연동
 // ═══════════════════════════════════════
+
+// v37: 반 · 보강 · 결제문자 이력 · 설정을 시트에서 불러옴
+// 시트 탭이 비어 있으면(처음 한 번) 지금 이 컴퓨터에 있던 내용을 시트로 옮김
+function applyCloudExtras(data) {
+  // 반 목록
+  if (Array.isArray(data.classes)) {
+    if (data.classes.length) {
+      const cfg = {};
+      data.classes.forEach(r => { if (r.name) cfg[r.name] = parseClassRow(r); });
+      setClassConfig(cfg);
+    } else {
+      const list = CLASS_NAMES.filter(n => !CLASS_CONFIG[n].missing)
+        .map(n => ({ name:n, color:CLASS_CONFIG[n].color, days:CLASS_CONFIG[n].days, icon:CLASS_CONFIG[n].icon,
+                     time:CLASS_CONFIG[n].time, limit:CLASS_CONFIG[n].limit, fee:CLASS_CONFIG[n].fee }));
+      apiPost({ action:'saveClassesBulk', classes:list }).catch(()=>{});
+      localStorage.setItem('tc_classes_cache', JSON.stringify(CLASS_CONFIG));
+    }
+  }
+  rebuildClassConfig();
+
+  // 보강 학생
+  if (Array.isArray(data.makeups)) {
+    if (data.makeups.length) {
+      const m = {};
+      data.makeups.forEach(r => {
+        if (!r.date || !r.className || !r.studentId) return;
+        if (!m[r.date]) m[r.date] = {};
+        if (!m[r.date][r.className]) m[r.date][r.className] = [];
+        if (!m[r.date][r.className].includes(r.studentId)) m[r.date][r.className].push(r.studentId);
+      });
+      extraClasses = m;
+      saveExtraClasses();
+    } else {
+      const items = [];
+      for (const [ds, raw] of Object.entries(extraClasses)) {
+        let obj = raw;
+        if (Array.isArray(raw)) { obj = {}; raw.forEach(c => { obj[c] = students.filter(s => s.cls === c).map(s => s.id); }); }
+        for (const [c, ids] of Object.entries(obj || {})) (ids || []).forEach(id => items.push({ date:ds, className:c, studentId:id }));
+      }
+      if (items.length) apiPost({ action:'saveMakeupsBulk', items }).catch(()=>{});
+    }
+  }
+
+  // 결제 문자 이력
+  if (Array.isArray(data.smslog)) {
+    if (data.smslog.length) {
+      const lg = {};
+      data.smslog.map((r, i) => ({ r, i }))
+        .sort((a, b) => ((+a.r.ts || 0) - (+b.r.ts || 0)) || (a.i - b.i))
+        .forEach(({ r }) => {
+          if (!r.studentId) return;
+          if (!lg[r.studentId]) lg[r.studentId] = [];
+          const e = { type:r.type, date:r.date, text:r.text || '' };
+          if (r.cls) e.cls = r.cls;
+          lg[r.studentId].push(e);
+        });
+      smsLog = lg;
+      save('tc_smslog', smsLog);
+    } else {
+      const logs = []; let n = 1;
+      for (const [sid, arr] of Object.entries(smsLog || {}))
+        (arr || []).forEach(l => logs.push({ studentId:sid, type:l.type, date:l.date, cls:l.cls || '', text:l.text || '', ts:n++ }));
+      if (logs.length) apiPost({ action:'addSmsLogsBulk', logs }).catch(()=>{});
+    }
+  }
+
+  // 설정 (문자 발신번호 · 추가한 학교 · 학생 메모)
+  if (Array.isArray(data.settings)) {
+    const st = {};
+    data.settings.forEach(r => { if (r.key) st[r.key] = r.value; });
+    if ('solapiFrom' in st) localStorage.setItem('tc_solapi_from', st.solapiFrom);
+    else if (getSolapiFrom()) cloudSaveSetting('solapiFrom', getSolapiFrom());
+    if ('schools' in st) { try { customSchools = JSON.parse(st.schools) || []; } catch {} save('tc_schools', customSchools); }
+    else if (customSchools.length) cloudSaveSetting('schools', JSON.stringify(customSchools));
+    if ('memos' in st) { try { memos = JSON.parse(st.memos) || {}; } catch {} save('tc_memos', memos); }
+    else if (Object.keys(memos).length) cloudSaveSetting('memos', JSON.stringify(memos));
+    if ('holidays' in st) { try { holidays = JSON.parse(st.holidays) || []; } catch {} save('tc_holidays', holidays); }
+    else if (holidays.length) cloudSaveSetting('holidays', JSON.stringify(holidays));
+  }
+}
+function cloudSaveSetting(key, value) {
+  apiPost({ action:'saveSetting', key, value })
+    .catch(() => showSyncStatus('⚠️ 저장 실패 (로컬만)', '#c9972a'));
+}
 const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbz-C8V8pjHaK2Xp7uMrOFOOSbJSflV76JDBT1xC39gKRUJn9N4SbfIKmtlZJGlsgu2zlg/exec';
 
 async function apiGet(params) {
@@ -721,9 +1074,20 @@ async function apiGet(params) {
   const res = await fetch(url);
   return res.json();
 }
-async function apiPost(body) {
-  const res = await fetch(SCRIPT_URL, { method:'POST', body:JSON.stringify(body) });
-  return res.json();
+// 저장 요청은 보낸 순서대로 하나씩 처리 (동시에 보내면 시트 줄 번호가 엉킬 수 있음)
+let __postQueue = Promise.resolve();
+let __writeSeq = 0;   // 저장 요청을 보낸 횟수 (자동 새로고침 중에 저장이 끼어들었는지 확인용)
+let __lastSyncAt = Date.now();  // 마지막으로 시트에서 불러온 시각
+let __autoSyncing = false;
+function apiPost(body) {
+  __writeSeq++;
+  const run = async () => {
+    const res = await fetch(SCRIPT_URL, { method:'POST', body:JSON.stringify(body) });
+    return res.json();
+  };
+  const p = __postQueue.then(run, run);
+  __postQueue = p.catch(() => {});
+  return p;
 }
 
 function showSyncStatus(msg, color='#1a5c8f') {
@@ -740,13 +1104,18 @@ function showSyncStatus(msg, color='#1a5c8f') {
   setTimeout(() => { el.style.opacity = '0'; }, 2500);
 }
 
-async function syncFromCloud(isInit=false) {
+async function syncFromCloud(isInit=false, auto=false) {
   const overlay = document.getElementById('loadingOverlay');
   if (isInit && overlay) overlay.style.display = 'flex';
-  else showSyncStatus('☁️ 불러오는 중...', '#1a5c8f');
+  else if (!auto) showSyncStatus('☁️ 불러오는 중...', '#1a5c8f');
   try {
+    // 아직 시트로 가는 중인 저장이 있으면 끝날 때까지 기다린 뒤 불러온다
+    if (!isInit) await __postQueue;
+    const seqAtStart = __writeSeq;
     const data = await apiGet({ action: 'readAll' });
     if (data.error) throw new Error(data.error);
+    // 자동 새로고침: 불러오는 사이에 입력·저장이 있었으면 이번 결과는 버린다 (방금 입력한 내용을 덮지 않도록)
+    if (auto && (__writeSeq !== seqAtStart || isUserEditing())) return false;
 
     // ── 옛 반 이름 → 새 반 이름 변환 헬퍼 ──
     const OLD_CLS = '고등 월수금반', NEW_CLS = '고등 월수금토반';
@@ -800,20 +1169,45 @@ async function syncFromCloud(isInit=false) {
       pushClassRenameToCloud(OLD_CLS, NEW_CLS, data);
     }
 
+    applyCloudExtras(data);
+
     saveStudents(); saveLessons(); saveSessionTotals(); savePayAlarms(); saveConsult();
     if (isInit && overlay) overlay.style.display = 'none';
-    showSyncStatus('✅ 동기화 완료', '#1e7a4a');
+    __lastSyncAt = Date.now();
+    showSyncStatus(auto ? '🔄 최신 데이터로 새로 고침' : '✅ 동기화 완료', '#1e7a4a');
     if (currentView==='calendar') renderHome();
     else if (currentView==='class') renderClassView();
     else if (currentView==='students') renderStudentsView();
     else if (currentView==='consult') renderConsult();
     else if (currentView==='dashboard') renderDashboard();
     renderCalendar(); renderClassChips();
+    return true;
   } catch(e) {
     if (isInit && overlay) overlay.style.display = 'none';
-    showSyncStatus('❌ 실패: ' + e.message, '#c8401a');
+    showSyncStatus(auto ? '⚠️ 최신 데이터 확인 실패 (☁️ 동기화를 눌러주세요)' : '❌ 실패: ' + e.message, '#c8401a');
+    return false;
   }
 }
+
+// ── 자동 새로고침: 다른 탭·프로그램을 보다가 돌아오면 구글 시트에서 최신 데이터를 다시 불러온다 ──
+// (학원 PC·집 PC를 번갈아 써도 예전 화면으로 회차를 계산하지 않도록)
+const AUTO_SYNC_MIN_GAP = 30 * 1000;        // 돌아올 때: 마지막으로 불러온 지 30초가 지났으면
+const AUTO_SYNC_IDLE_EVERY = 10 * 60 * 1000; // 켜 둔 채 보고 있을 때: 10분마다
+function isUserEditing() {
+  if (document.getElementById('modalOverlay')?.classList.contains('open')) return true;
+  const a = document.activeElement;
+  return !!(a && ['INPUT','TEXTAREA','SELECT'].includes(a.tagName));
+}
+async function autoRefreshIfStale(minGap = AUTO_SYNC_MIN_GAP) {
+  if (document.visibilityState !== 'visible' || __autoSyncing) return;
+  if (Date.now() - __lastSyncAt < minGap) return;
+  if (isUserEditing()) return;
+  __autoSyncing = true;
+  try { await syncFromCloud(false, true); } finally { __autoSyncing = false; }
+}
+document.addEventListener('visibilitychange', () => autoRefreshIfStale());
+window.addEventListener('focus', () => autoRefreshIfStale());
+setInterval(() => autoRefreshIfStale(AUTO_SYNC_IDLE_EVERY), 60 * 1000);
 
 async function cloudSaveStudent(obj, isDelete=false) {
   try {
@@ -826,7 +1220,7 @@ async function cloudSaveLesson(ds, cls, sid) {
   try {
     const cell = getLessonCell(ds, cls, sid);
     // 출석도 없고 snapshotSession도 0이고 기타 내용도 없으면 행 삭제
-    const isEmpty = !cell.attendance && !cell.snapshotSession && !cell.progress && !cell.homework && !cell.payment;
+    const isEmpty = !cell.attendance && !cell.snapshotSession && !cell.progress && !cell.homework && !cell.payment && !cell.receiptDate;
     const payload = isEmpty
       ? { action: 'deleteLesson', date: ds, className: cls, studentId: sid }
       : {
@@ -932,21 +1326,48 @@ const DEFAULT_CLASS_CONFIG = {
   '토요 과외반(중1)': { color:'#7b4fb5', days:[6],   icon:'📓', time:'16:30~18:00', limit:8,  fee:32 },
 };
 
-// 사용자가 만든 커스텀 반 (localStorage 저장, 이 PC에만 저장됨)
-function loadCustomClasses() {
+// ── 반 목록 ──
+// 기준은 구글 시트의 classes 탭. 앱을 열면 시트에서 불러오고,
+// 시트를 못 불러올 때만 '마지막으로 불러온 목록(이 컴퓨터)' → 없으면 위 기본 반을 씀.
+// (v36까지 '반 개설'로 만든 반은 이 컴퓨터에만 있었음 → 처음 열 때 시트로 한 번 옮김)
+function loadOldCustomClasses() {
   try { return JSON.parse(localStorage.getItem('tc_custom_classes')) || {}; }
   catch { return {}; }
 }
-function saveCustomClasses(obj) { localStorage.setItem('tc_custom_classes', JSON.stringify(obj)); }
-let customClasses = loadCustomClasses();
-
-// 기본 반 + 커스텀 반 병합 → 실제 사용되는 CLASS_CONFIG
-let CLASS_CONFIG = { ...DEFAULT_CLASS_CONFIG, ...customClasses };
+function loadClassCache() {
+  try { const c = JSON.parse(localStorage.getItem('tc_classes_cache')); return (c && Object.keys(c).length) ? c : null; }
+  catch { return null; }
+}
+let CLASS_CONFIG = loadClassCache() || { ...DEFAULT_CLASS_CONFIG, ...loadOldCustomClasses() };
 let CLASS_NAMES = Object.keys(CLASS_CONFIG);
 
-// 커스텀 반 변경 후 CLASS_CONFIG / CLASS_NAMES 재계산
+// 시트 한 줄 → 반 설정
+function parseClassRow(r) {
+  return {
+    color: r.color || '#888888',
+    days: String(r.days || '').split(',').map(x => x.trim()).filter(x => x !== '').map(Number).filter(n => n >= 0 && n <= 6),
+    icon: r.icon || '📚',
+    time: r.time || '',
+    limit: parseInt(r.limit) || 8,
+    fee: parseInt(r.fee) || 0,
+  };
+}
+// 반 목록 교체 (+ 학생이 배정됐는데 목록에 없는 반은 임시로 채워 화면 오류 방지)
+function setClassConfig(cfg) {
+  CLASS_CONFIG = { ...cfg };
+  localStorage.setItem('tc_classes_cache', JSON.stringify(CLASS_CONFIG));
+  rebuildClassConfig();
+}
 function rebuildClassConfig() {
-  CLASS_CONFIG = { ...DEFAULT_CLASS_CONFIG, ...customClasses };
+  let list = [];
+  try { list = students || []; } catch { list = []; }   // 앱 시작 직후 학생 목록이 아직 없을 때
+  {
+    for (const s of list) {
+      const c = s.cls;
+      if (c && !String(c).startsWith('퇴원:') && !CLASS_CONFIG[c])
+        CLASS_CONFIG[c] = { color:'#999999', days:[], icon:'❓', time:'', limit:8, fee:0, missing:true };
+    }
+  }
   CLASS_NAMES = Object.keys(CLASS_CONFIG);
 }
 
@@ -987,21 +1408,69 @@ let lessons     = load('tc_lessons',  {});
   }
 })();
 let consultData = load('tc_consult',  []);
-let receipts    = load('tc_receipts', {});
 let memos       = load('tc_memos', {});  // { studentId: '메모내용' }
 let customSchools = load('tc_schools', []);  // 사용자 추가 학교
 const DEFAULT_SCHOOLS = ['한림고','제일고','신성여고','중앙여고','사대부고','중앙고','남녕고','애월고','중앙중','신엄중','서중','귀일중','백록초','구엄초'];
 function getAllSchools() {
   return [...new Set([...DEFAULT_SCHOOLS, ...customSchools])].sort();
 }
-function saveCustomSchools() { save('tc_schools', customSchools); }
+function saveCustomSchools() { save('tc_schools', customSchools); cloudSaveSetting('schools', JSON.stringify(customSchools)); }
 // 누적 수업 회차: { 'studentId_className': totalCount }
 let sessionTotals = load('tc_sessions', {});
 // 결제 미완료 알람: { 'studentId_className': true } — 수동으로만 해제
 let payAlarms = load('tc_payalarms', {});
-// 보강 수업: { '2026-10-31': ['초등 월수반', '중등 화목5시반'], ... }
+// 보강 수업 (학생별): { '2026-11-23': { '중등 월수반': ['학생id', ...] } }
+// 옛 형식 { '2026-10-31': ['초등 월수반'] } 은 '그 반 학생 전체'로 읽음
 let extraClasses = load('tc_extra_classes', {});
 function saveExtraClasses(){ localStorage.setItem('tc_extra_classes', JSON.stringify(extraClasses)); }
+function lessonCellHasData(cell) {
+  return !!(cell && (cell.attendance || cell.progress || cell.homework || cell.payment || cell.receiptDate));
+}
+// 그 날짜의 보강 학생 목록 { 반이름: [학생id...] } — 정규 수업 반은 제외
+// 출결·진도 기록이 남아 있는 학생은 브라우저 저장이 지워져도 다시 보강으로 표시됨
+function getExtraMap(ds) {
+  const dow = new Date(ds + 'T00:00:00').getDay();
+  const map = {};
+  const raw = extraClasses[ds];
+  if (Array.isArray(raw)) {
+    raw.forEach(c => { if (CLASS_CONFIG[c]) map[c] = students.filter(s => s.cls === c).map(s => s.id); });
+  } else if (raw && typeof raw === 'object') {
+    for (const [c, ids] of Object.entries(raw)) if (CLASS_CONFIG[c] && Array.isArray(ids)) map[c] = [...ids];
+  }
+  for (const [c, studs] of Object.entries(lessons[ds] || {})) {
+    if (!CLASS_CONFIG[c]) continue;
+    for (const [sid, cell] of Object.entries(studs || {})) {
+      if (lessonCellHasData(cell)) {
+        if (!map[c]) map[c] = [];
+        if (!map[c].includes(sid)) map[c].push(sid);
+      }
+    }
+  }
+  for (const c of Object.keys(map)) {
+    if (CLASS_CONFIG[c].days.includes(dow)) { delete map[c]; continue; }
+    const order = students.map(s => s.id);
+    map[c] = map[c].filter(id => order.includes(id)).sort((a, b) => order.indexOf(a) - order.indexOf(b));
+    if (!map[c].length) delete map[c];
+  }
+  return map;
+}
+// 보강 학생 목록 저장 (옛 형식이면 학생별 형식으로 바꿔서 저장)
+function setExtraStudents(ds, cls, ids) {
+  let obj = extraClasses[ds];
+  if (Array.isArray(obj)) {
+    const conv = {};
+    obj.forEach(c => { if (CLASS_CONFIG[c]) conv[c] = students.filter(s => s.cls === c).map(s => s.id); });
+    obj = conv;
+  }
+  if (!obj || typeof obj !== 'object') obj = {};
+  if (ids && ids.length) obj[cls] = [...new Set(ids)]; else delete obj[cls];
+  if (Object.keys(obj).length) extraClasses[ds] = obj; else delete extraClasses[ds];
+  saveExtraClasses();
+  const items = [];
+  for (const [c, list] of Object.entries(extraClasses[ds] || {})) (list || []).forEach(id => items.push({ className:c, studentId:id }));
+  apiPost({ action:'saveMakeups', date:ds, items })
+    .catch(() => showSyncStatus('⚠️ 보강 저장 실패 (로컬만)', '#c9972a'));
+}
 
 // ── 반 이름 변경 마이그레이션: '고등 월수금반' → '고등 월수금토반' ──
 // 기존 로컬 데이터의 옛 반 이름을 새 이름으로 자동 변환 (한 번만 실행)
@@ -1064,7 +1533,6 @@ function saveExtraClasses(){ localStorage.setItem('tc_extra_classes', JSON.strin
 function saveStudents()     { save('tc_students', students); }
 function saveLessons()      { save('tc_lessons',  lessons);  }
 function saveConsult()      { save('tc_consult',  consultData); }
-function saveReceipts()     { save('tc_receipts', receipts); }
 function saveSessionTotals(){ save('tc_sessions', sessionTotals); }
 function savePayAlarms()    { save('tc_payalarms', payAlarms); }
 
@@ -1110,44 +1578,57 @@ function getDisplayFromSnapshot(snapshot, limit) {
 function onAttendanceChange(ds, cls, sid, val) {
   const cell = getLessonCell(ds, cls, sid);
   const prev = cell.attendance;
-  cell.attendance = val;
   const key = sessionKey(sid, cls);
   const limit = CLASS_CONFIG[cls]?.limit || 8;
+  const oldTotal = getTotal(sid, cls);
+  cell.attendance = val;
+  if (prev === '출석' && val !== '출석') cell.snapshotSession = 0;   // 취소하면 남은 회차 숫자도 비움
 
-  if (val === '출석' && prev !== '출석') {
-    // 출석으로 바꿀 때
-    // cell.snapshotSession이 0이면 이전 날짜 기록에서 찾고, 아니면 그 값 사용
-    const base = cell.snapshotSession > 0
-      ? cell.snapshotSession
-      : getLastSnapshot(ds, cls, sid);
-    const newTotal = base + 1;
-    sessionTotals[key] = newTotal;
-    cell.snapshotSession = newTotal;
-    if (newTotal % limit === 0) payAlarms[key] = true;
+  // 이 날짜부터 뒤 날짜까지 회차를 날짜 순서대로 다시 셈 (앞 날짜 기록은 그대로)
+  const { total, changed } = recountSessionsFrom(ds, cls, sid);
+  if (!changed.includes(ds)) changed.push(ds);
+  sessionTotals[key] = total;
 
-  } else if (prev === '출석' && val !== '출석') {
-    // 출석 취소: snapshotSession - 1로 복원, 이전 값 유지 (0으로 만들지 않음)
-    const prevSnapshot = cell.snapshotSession;
-    const restoreTotal = Math.max(0, prevSnapshot - 1);
-    sessionTotals[key] = restoreTotal;
-    cell.snapshotSession = restoreTotal;
-    if (prevSnapshot % limit === 0) delete payAlarms[key];
-
-  } else if (val !== '출석' && prev !== '출석') {
-    // 선택/결석 상태에서 결석/선택으로: 회차 변화 없음
-    // 표시용으로 이전 출석 회차를 채워줌 (snapshotSession이 0일 때만)
-    if (cell.snapshotSession === 0) {
-      cell.snapshotSession = getLastSnapshot(ds, cls, sid);
-    }
-  }
+  // 결제 알람: 회차가 결제주기(limit)의 배수를 넘어가면 켜고, 되돌아오면 끔
+  const oldCycle = Math.floor(oldTotal / limit), newCycle = Math.floor(total / limit);
+  if (newCycle > oldCycle) payAlarms[key] = true;
+  else if (newCycle < oldCycle) delete payAlarms[key];
 
   saveLessons();
   saveSessionTotals();
   savePayAlarms();
-  cloudSaveLesson(ds, cls, sid);
+  changed.forEach(d => cloudSaveLesson(d, cls, sid));
   cloudSaveSession(sid, cls);
   renderClassView();
   renderCalendar();
+}
+
+// ds 이전의 마지막 '출석' 날 회차 (없으면 예전 방식으로 찾음)
+function lastAttendedSnapshot(ds, cls, sid) {
+  const dates = Object.keys(lessons).filter(d => d < ds && lessons[d]?.[cls]?.[sid]).sort().reverse();
+  for (const d of dates) {
+    const c = lessons[d][cls][sid];
+    if (c.attendance === '출석' && c.snapshotSession > 0) return +c.snapshotSession;
+  }
+  return getLastSnapshot(ds, cls, sid);
+}
+
+// 출석 회차 다시 세기: ds 이전의 마지막 '출석' 회차에서 시작해, ds 이후 날짜를 순서대로 +1
+// 결석·보강 등 출석이 아닌 날은 '그때까지의 회차'를 표시용으로 저장, 아무 내용 없는 날은 0
+function recountSessionsFrom(ds, cls, sid) {
+  const dates = Object.keys(lessons).filter(d => lessons[d]?.[cls]?.[sid]).sort();
+  let count = lastAttendedSnapshot(ds, cls, sid);
+  const changed = [];
+  for (const d of dates) {
+    if (d < ds) continue;
+    const c = lessons[d][cls][sid];
+    let target;
+    if (c.attendance === '출석') { count++; target = count; }
+    else if (c.attendance || c.progress || c.homework || c.payment || c.receiptDate) target = count;
+    else target = 0;
+    if ((+c.snapshotSession || 0) !== target) { c.snapshotSession = target; changed.push(d); }
+  }
+  return { total: count, changed };
 }
 
 // 해당 날짜 이전의 마지막 출석 snapshotSession 찾기
@@ -1194,7 +1675,7 @@ function renderCalendar() {
     let c='cal-day';
     if(dow===0)c+=' sun'; if(dow===6)c+=' sat';
     if(isT)c+=' today'; else if(isS)c+=' selected';
-    const hasExtra=!!(extraClasses[ds]&&extraClasses[ds].length);
+    const hasExtra=Object.keys(getExtraMap(ds)).length>0;
     h+=`<div class="${c}" onclick="selectDate('${ds}')">${d}${active.has(ds)?'<span class="dot"></span>':''}${hasExtra?'<span class="dot" style="background:var(--gold)"></span>':''}</div>`;
   }
   h+=`</div></div>`;
@@ -1218,21 +1699,22 @@ function renderClassChips() {
   const dowKo=['일','월','화','수','목','금','토'];
   document.getElementById('sidebarDateLabel').textContent=`${selectedDate.getMonth()+1}/${selectedDate.getDate()} (${dowKo[dow]}) 수업`;
   const scheduled=CLASS_NAMES.filter(c=>CLASS_CONFIG[c].days.includes(dow));
-  const extras=(extraClasses[ds]||[]).filter(c=>CLASS_CONFIG[c]&&!scheduled.includes(c));
+  const extraMap=getExtraMap(ds);
+  const extras=Object.keys(extraMap);
   const cont=document.getElementById('classChips');
   if(!scheduled.length&&!extras.length){cont.innerHTML='<div style="font-size:11px;color:#aaa;padding:3px 0">수업 없는 날</div><button class="extra-add-btn" onclick="addExtraClass()">➕ 보강 수업 추가</button>';return;}
   let html=scheduled.map(c=>{
     const cfg=CLASS_CONFIG[c], isA=currentClass===c&&currentView==='class';
     return`<div class="class-chip ${isA?'active':''}" onclick="openClass('${c}')">
       <span class="class-dot" style="background:${cfg.color}"></span>${cfg.icon} ${c}
-      ${cfg.time?`<span class="class-time">${cfg.time}</span>`:''}
+      ${cfg.time?`<span class="class-time">${timeForDay(cfg.time,dow)}</span>`:''}
     </div>`;
   }).join('');
   html+=extras.map(c=>{
     const cfg=CLASS_CONFIG[c], isA=currentClass===c&&currentView==='class';
     return`<div class="class-chip extra-class-chip ${isA?'active':''}" onclick="openClass('${c}')">
       <span class="class-dot" style="background:${cfg.color}"></span>${cfg.icon} ${c}
-      <span class="extra-badge">🔄 보강</span>
+      <span class="extra-badge">🔄 보강 ${extraMap[c].length}명</span>
     </div>`;
   }).join('');
   html+=`<button class="extra-add-btn" onclick="addExtraClass()">➕ 보강 수업 추가</button>`;
@@ -1253,7 +1735,8 @@ function renderHome() {
   document.getElementById('navCalendar').classList.add('active');
   const ds=fmtDate(selectedDate), dow=selectedDate.getDay();
   const scheduled=CLASS_NAMES.filter(c=>CLASS_CONFIG[c].days.includes(dow));
-  const extras=(extraClasses[ds]||[]).filter(c=>CLASS_CONFIG[c]&&!scheduled.includes(c));
+  const extraMap=getExtraMap(ds);
+  const extras=Object.keys(extraMap);
   const allClasses=[...scheduled,...extras];
   const main=document.getElementById('mainContent');
   if(!allClasses.length){
@@ -1263,12 +1746,12 @@ function renderHome() {
   main.innerHTML=`<div class="page-title">📅 ${fmtDateKo(ds)}</div>
     <div class="page-sub">반을 클릭하면 등록된 학생 목록이 자동으로 나타납니다.</div>
     <div class="home-grid">${allClasses.map(c=>{
-      const cfg=CLASS_CONFIG[c], cs=students.filter(s=>s.cls===c);
       const isExtra=extras.includes(c);
+      const cfg=CLASS_CONFIG[c], cs=isExtra?extraMap[c].map(id=>students.find(s=>s.id===id)).filter(Boolean):students.filter(s=>s.cls===c);
       const rec=cs.filter(s=>{const cell=lessons[ds]?.[c]?.[s.id];return cell&&(cell.progress||cell.attendance);}).length;
       return`<div class="home-card${isExtra?' extra-class-chip':''}" onclick="openClass('${c}')">
         <div class="home-card-icon">${cfg.icon}</div>
-        <div class="home-card-info"><h4>${c}${isExtra?' <span class="extra-badge">🔄 보강</span>':''}</h4><p>${cfg.time||''} · 학생 ${cs.length}명</p></div>
+        <div class="home-card-info"><h4>${c}${isExtra?' <span class="extra-badge">🔄 보강</span>':''}</h4><p>${timeForDay(cfg.time,dow)} · 학생 ${cs.length}명</p></div>
         <span class="tag" style="background:${cfg.color};color:#fff;margin-left:auto">${rec}/${cs.length}</span>
       </div>`;
     }).join('')}</div>`;
@@ -1281,9 +1764,11 @@ function openClass(cls) { currentClass=cls; currentView='class'; renderClassChip
 
 function renderClassView() {
   const ds=fmtDate(selectedDate), cfg=CLASS_CONFIG[currentClass];
-  const cs=students.filter(s=>s.cls===currentClass);
   const dow=selectedDate.getDay();
-  const isExtra=(extraClasses[ds]||[]).includes(currentClass)&&!cfg.days.includes(dow);
+  const extraIds=getExtraMap(ds)[currentClass];
+  const isExtra=!!extraIds;
+  // 보강 날짜면 고른 학생만, 아니면 반 학생 전체
+  const cs=isExtra?extraIds.map(id=>students.find(s=>s.id===id)).filter(Boolean):students.filter(s=>s.cls===currentClass);
   const main=document.getElementById('mainContent');
   if(!cs.length){
     main.innerHTML=`<div style="display:flex;align-items:center;gap:10px;margin-bottom:4px">
@@ -1299,10 +1784,11 @@ function renderClassView() {
       <div class="page-title">${cfg.icon} ${currentClass}</div>
       <span class="badge" style="background:${cfg.color}">${fmtDateKo(ds)}</span>
       <span style="font-size:11px;color:#888">결제주기 ${cfg.limit}회</span>
-      ${isExtra?`<span class="extra-badge" style="font-size:11px">🔄 보강</span>
-      <button class="btn btn-sm" style="font-size:10px;padding:2px 8px;color:var(--gold);border:1px dashed var(--gold);background:none;cursor:pointer" onclick="removeExtraClass('${currentClass}')">보강 제거</button>`:''}
+      ${isExtra?`<span class="extra-badge" style="font-size:11px">🔄 보강 ${cs.length}명</span>
+      <button class="btn btn-sm" style="font-size:10px;padding:2px 8px;color:var(--gold);border:1px dashed var(--gold);background:none;cursor:pointer" onclick="openMakeupModal()">학생 추가·변경</button>
+      <button class="btn btn-sm" style="font-size:10px;padding:2px 8px;color:#888;border:1px dashed #bbb;background:none;cursor:pointer" onclick="removeExtraClass('${currentClass}')">보강 전체 취소</button>`:''}
     </div>
-    <div class="page-sub">출결에서 <strong>출석</strong> 선택 시 수업 회차 자동 +1 | 이름 클릭 → 히스토리 | 📎 → 영수증</div>
+    <div class="page-sub">출결에서 <strong>출석</strong> 선택 시 수업 회차 자동 +1 | 이름 클릭 → 히스토리</div>
     <div class="table-wrap">
     <table class="students-table">
       <thead><tr><th>⠿</th><th>#</th><th>학생</th><th>오늘 진도</th><th>다음 숙제</th><th>출결</th><th>수업 회차</th><th>수납 / 영수증</th><th>결제 알람</th></tr></thead>
@@ -1311,7 +1797,6 @@ function renderClassView() {
           const cell=getLessonCell(ds,currentClass,s.id);
           const {display}=getDisplayFromSnapshot(cell.snapshotSession, cfg.limit);
           const alarm=!!payAlarms[sessionKey(s.id,currentClass)];
-          const recs=(receipts[s.id]||[]).filter(r=>r.date===ds&&r.className===currentClass);
           return`<tr data-sid="${s.id}" draggable="true"
             ondragstart="dragStart(event,'${s.id}')"
             ondragover="dragOver(event)"
@@ -1320,7 +1805,7 @@ function renderClassView() {
             <td><span class="drag-handle">⠿</span></td>
             <td><strong style="color:var(--accent2)">${i+1}</strong></td>
             <td style="text-align:left;white-space:nowrap">
-              <button class="name-btn" onclick="openHistory('${s.id}')">${s.name}</button>
+              <button class="name-btn" onclick="openHistory('${s.id}')">${s.name}</button>${isExtra?`<button title="이 학생 보강 취소" onclick="removeMakeupStudent('${s.id}')" style="margin-left:4px;border:none;background:none;color:#bbb;cursor:pointer;font-size:12px">✕</button>`:''}
               <div style="font-size:10px;color:#888;margin-top:1px">${s.school||''}${s.grade?' · '+s.grade:''}</div>
             </td>
             <td><input class="editable" value="${cell.progress}" placeholder="진도"
@@ -1370,44 +1855,17 @@ function renderClassView() {
 }
 
 function saveField(ds,cls,sid,field,val) {
-  getLessonCell(ds,cls,sid)[field]=val;
+  const cell=getLessonCell(ds,cls,sid);
+  cell[field]=val;
+  // 출결도 내용도 없는 칸이 되면 표시용 회차 숫자도 비움 → 시트에서 빈 줄 자동 삭제
+  if(cell.attendance!=='출석'){
+    const hasData=cell.attendance||cell.progress||cell.homework||cell.payment||cell.receiptDate;
+    // 출석이 아닌 날: 내용이 있으면 '그때까지의 회차'를 표시, 아무것도 없으면 0
+    cell.snapshotSession=hasData?lastAttendedSnapshot(ds,cls,sid):0;
+  }
   saveLessons(); cloudSaveLesson(ds,cls,sid); renderClassView(); renderCalendar();
 }
 
-// ═══════════════════════════════════════
-// RECEIPT
-// ═══════════════════════════════════════
-function triggerReceiptUpload(sid,ds,cls) { document.getElementById('ri_'+sid).click(); }
-function uploadReceipt(event,sid,ds,cls) {
-  const file=event.target.files[0]; if(!file)return;
-  const reader=new FileReader();
-  reader.onload=e=>{
-    if(!receipts[sid]) receipts[sid]=[];
-    receipts[sid].push({date:ds,className:cls,dataUrl:e.target.result});
-    saveReceipts(); renderClassView();
-  };
-  reader.readAsDataURL(file);
-}
-function previewReceipt(sid,ds,cls,idx) {
-  const arr=(receipts[sid]||[]).filter(x=>x.date===ds&&x.className===cls);
-  const r=arr[idx]; if(!r)return;
-  const s=students.find(s=>s.id===sid);
-  document.getElementById('modalTitle').textContent=`🧾 ${s?.name} 영수증 — ${fmtDateKo(ds)}`;
-  document.getElementById('modalBody').innerHTML=`<img class="receipt-preview" src="${r.dataUrl}">
-    <div style="display:flex;justify-content:flex-end;margin-top:14px;gap:8px">
-      <button class="btn btn-danger btn-sm" onclick="deleteReceipt('${sid}','${ds}','${cls}',${idx})">삭제</button>
-      <button class="btn btn-outline btn-sm" onclick="closeModalDirect()">닫기</button>
-    </div>`;
-  document.getElementById('modalOverlay').classList.add('open');
-}
-function deleteReceipt(sid,ds,cls,idx) {
-  if(!confirm('삭제할까요?'))return;
-  const arr=receipts[sid]||[];
-  const clsRecs=arr.filter(x=>x.date===ds&&x.className===cls);
-  const i=arr.indexOf(clsRecs[idx]);
-  if(i>=0)arr.splice(i,1);
-  saveReceipts(); closeModalDirect(); renderClassView();
-}
 function exportReceipts() {
   // 입금 날짜가 있는 수업 기록 수집
   const allRecs = [];
@@ -1498,7 +1956,6 @@ function openHistory(sid) {
   document.getElementById('modalBody').innerHTML=records.length===0
     ?`<div class="no-history">📭 기록된 수업이 없어요.</div>`
     :records.map(r=>{
-      const recs=(receipts[sid]||[]).filter(x=>x.date===r.ds&&x.className===r.cls);
       const {display}=getDisplayFromSnapshot(r.snapshotSession, CLASS_CONFIG[r.cls]?.limit||8);
           return`<div class="history-entry">
         <div class="history-date">📅 ${fmtDateKo(r.ds)}<span class="class-tag">${r.cls}</span>
@@ -1510,7 +1967,6 @@ function openHistory(sid) {
           <div class="history-item"><strong>수업 회차</strong>${display||'—'}회 / ${CLASS_CONFIG[r.cls]?.limit||8}회 (누적 ${r.snapshotSession||'?'}회)</div>
           ${r.payment?`<div class="history-item"><strong>수납</strong>${r.payment}</div>`:''}
         </div>
-        ${recs.length?`<div class="history-receipts">${recs.map(rc=>`<img src="${rc.dataUrl}" style="width:56px;height:56px;object-fit:cover;border-radius:4px;border:1px solid var(--border);cursor:pointer" onclick="window.open('${rc.dataUrl}')">`).join('')}</div>`:''}
       </div>`;
     }).join('');
   document.getElementById('modalOverlay').classList.add('open');
@@ -1528,13 +1984,15 @@ function renderStudentsView() {
   document.getElementById('navStudents').classList.add('active');
 
   const schools = ['전체', ...new Set(students.map(s=>s.school).filter(Boolean))].sort();
-  const total = students.length;
+  const total = students.filter(s=>!isWithdrawn(s)).length;
+  const withdrawnCnt = students.filter(isWithdrawn).length;
   const byCls = CLASS_NAMES.reduce((a,c)=>{a[c]=students.filter(s=>s.cls===c).length;return a;},{});
 
   document.getElementById('mainContent').innerHTML=`
     <div class="page-title">👥 전체 학생 관리</div>
     <div class="stat-bar">
-      <div class="stat-chip"><strong>${total}명</strong><span>총 학생</span></div>
+      <div class="stat-chip"><strong>${total}명</strong><span>재원생</span></div>
+      ${withdrawnCnt?`<div class="stat-chip" style="cursor:pointer" onclick="toggleWithdrawn()"><strong style="color:#888">${withdrawnCnt}명</strong><span>퇴원생</span></div>`:''}
       ${CLASS_NAMES.filter(c=>byCls[c]>0).map(c=>`
         <div class="stat-chip"><strong style="color:${CLASS_CONFIG[c].color}">${byCls[c]}명</strong><span>${c}</span></div>`).join('')}
     </div>
@@ -1558,7 +2016,8 @@ function renderStudentsView() {
         </tr></thead>
         <tbody id="studentTableBody"></tbody>
       </table>
-    </div>`;
+    </div>
+    <div id="withdrawnWrap" style="margin-top:24px"></div>`;
   applyStudentFilter();
 }
 
@@ -1580,7 +2039,8 @@ function applyStudentFilter() {
     s.school?.toLowerCase().includes(q) ||
     s.cls?.toLowerCase().includes(q)
   );
-  renderStudentTable(list);
+  renderStudentTable(list.filter(s=>!isWithdrawn(s)));
+  renderWithdrawnSection(list.filter(isWithdrawn));
 }
 
 function getLastLessonDate(sid, cls) {
@@ -1603,10 +2063,11 @@ function fmtEnrollDate(enrollDate) {
   return fmtDateDisplay(enrollDate);
 }
 
-function calcDuration(enrollDate) {
+function calcDuration(enrollDate, endDate) {
   if(!enrollDate) return '-';
   const start = new Date(enrollDate);
-  const now = new Date();
+  if(isNaN(start.getTime())) return '-';
+  const now = endDate ? new Date(endDate) : new Date();
   const months = (now.getFullYear()-start.getFullYear())*12 + (now.getMonth()-start.getMonth());
   if(months < 1) return '1개월 미만';
   return months + '개월';
@@ -1669,19 +2130,172 @@ function renderStudentTable(list) {
       <td style="white-space:nowrap">
         <button class="btn btn-sm btn-outline" onclick="openHistory('${s.id}')">기록</button>
         <button class="btn btn-sm btn-outline" onclick="openEditStudentModal('${s.id}')">수정</button>
+        <button class="btn btn-sm" style="background:#78909c;color:#fff" onclick="openWithdrawModal('${s.id}')">퇴원</button>
         <button class="btn btn-sm btn-danger" onclick="deleteStudent('${s.id}')">삭제</button>
       </td>
     </tr>`;
   }).join('');
 }
 
+// ═══════════════════════════════════════
+// 퇴원 처리 (기록은 그대로 보관)
+// 학생의 반(cls) 칸에 '퇴원:원래반:YYYY-MM-DD' 로 저장 → 구글시트 students 탭 cls 칸에 그대로 저장됨
+// ═══════════════════════════════════════
+let showWithdrawn = false;
+function isWithdrawn(s) { return !!s && typeof s.cls === 'string' && s.cls.startsWith('퇴원:'); }
+function withdrawInfo(s) {
+  const m = String(s?.cls||'').match(/^퇴원:(.*):(\d{4}-\d{2}-\d{2})$/);
+  if (m) return { origCls: m[1], date: m[2] };
+  return { origCls: String(s?.cls||'').replace(/^퇴원:?/, ''), date: '' };
+}
+// 반을 가리지 않은 전체 출석 기록 (총 출석 횟수, 마지막 수업일)
+function getAllAttendance(sid) {
+  let count = 0, last = null;
+  for (const ds of Object.keys(lessons)) {
+    for (const cls of Object.keys(lessons[ds] || {})) {
+      if (lessons[ds][cls]?.[sid]?.attendance === '출석') {
+        count++;
+        if (!last || ds > last) last = ds;
+      }
+    }
+  }
+  return { count, last };
+}
+function toggleWithdrawn() {
+  showWithdrawn = !showWithdrawn;
+  applyStudentFilter();
+  if (showWithdrawn) document.getElementById('withdrawnWrap')?.scrollIntoView({behavior:'smooth'});
+}
+function renderWithdrawnSection(list) {
+  const wrap = document.getElementById('withdrawnWrap');
+  if (!wrap) return;
+  const all = students.filter(isWithdrawn).length;
+  if (!all) { wrap.innerHTML = ''; return; }
+  const head = `<div onclick="toggleWithdrawn()" style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background:var(--cream);border:1.5px solid var(--border);border-radius:var(--radius);cursor:pointer;user-select:none">
+      <span style="font-weight:700">🗂️ 퇴원생 ${all}명 <span style="font-size:12px;color:#888;font-weight:400">— 수업·수납 기록은 그대로 보관돼요</span></span>
+      <span style="font-size:12px;color:#888">${showWithdrawn?'▲ 접기':'▼ 펼치기'}</span>
+    </div>`;
+  if (!showWithdrawn) { wrap.innerHTML = head; return; }
+  const sorted = [...list].sort((a,b)=>withdrawInfo(b).date.localeCompare(withdrawInfo(a).date));
+  const rows = sorted.length ? sorted.map((s,i) => {
+    const w = withdrawInfo(s);
+    const att = getAllAttendance(s.id);
+    return `<tr style="color:#555">
+      <td style="color:#aaa;text-align:center">${i+1}</td>
+      <td><button class="name-btn" onclick="openHistory('${s.id}')">${s.name}</button></td>
+      <td>${s.school||'-'}</td>
+      <td>${s.grade||'-'}</td>
+      <td>${s.contact||'-'}</td>
+      <td>${w.origCls||'-'}</td>
+      <td style="font-size:11px">${fmtEnrollDate(s.enrollDate)}</td>
+      <td style="font-size:11px;font-weight:700">${w.date?fmtDateDisplay(w.date):'-'}</td>
+      <td style="font-size:11px">${calcDuration(s.enrollDate, w.date||null)}</td>
+      <td style="text-align:center">${att.count}회</td>
+      <td style="font-size:11px">${att.last?fmtDateKo(att.last):'-'}</td>
+      <td style="white-space:nowrap">
+        <button class="btn btn-sm btn-outline" onclick="openHistory('${s.id}')">기록</button>
+        <button class="btn btn-sm btn-success" onclick="openReinstateModal('${s.id}')">복귀</button>
+        <button class="btn btn-sm btn-danger" onclick="deleteStudent('${s.id}')">삭제</button>
+      </td>
+    </tr>`;
+  }).join('') : `<tr><td colspan="12" style="text-align:center;padding:20px;color:#aaa">검색 조건에 맞는 퇴원생이 없어요.</td></tr>`;
+  wrap.innerHTML = head + `<div class="student-table-wrap" style="margin-top:8px">
+      <table class="student-table">
+        <thead><tr>
+          <th>#</th><th>이름</th><th>학교</th><th>학년</th><th>학부모 연락처</th><th>다니던 반</th>
+          <th>등록일</th><th>퇴원일</th><th>수강기간</th><th>총 출석</th><th>마지막 수업</th><th>관리</th>
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>`;
+}
+function openWithdrawModal(id) {
+  const s = students.find(x => x.id === id);
+  if (!s || isWithdrawn(s)) return;
+  const att = getAllAttendance(id);
+  document.getElementById('modalTitle').textContent = `🗂️ ${s.name} 퇴원 처리`;
+  document.getElementById('modalBody').innerHTML = `
+    <div style="background:var(--cream);border:1.5px solid var(--border);border-radius:8px;padding:12px 16px;margin-bottom:14px;font-size:13px;line-height:1.7">
+      <div><strong>${s.name}</strong> · ${s.cls}</div>
+      <div style="color:#666">총 출석 ${att.count}회 · 마지막 수업 ${att.last?fmtDateKo(att.last):'-'}</div>
+    </div>
+    <div class="form-group"><label>퇴원일</label>
+      <input type="date" class="form-input" id="wd_date" value="${att.last || fmtDate(new Date())}"></div>
+    <div style="font-size:12px;color:#666;margin-top:10px;line-height:1.7">
+      ✔ 반 화면·결제 알람·공지 문자 대상에서 빠져요<br>
+      ✔ 출석·진도·숙제·수납 기록은 그대로 남아요 (전체학생 아래 <strong>퇴원생</strong>에서 확인)<br>
+      ✔ 다시 다니게 되면 <strong>복귀</strong> 버튼으로 되돌릴 수 있어요
+    </div>
+    <div style="display:flex;gap:8px;margin-top:16px;justify-content:flex-end">
+      <button class="btn btn-outline" onclick="closeModalDirect()">취소</button>
+      <button class="btn btn-primary" onclick="confirmWithdraw('${id}')">퇴원 처리</button>
+    </div>`;
+  document.getElementById('modalOverlay').classList.add('open');
+}
+function confirmWithdraw(id) {
+  const s = students.find(x => x.id === id);
+  if (!s || isWithdrawn(s)) return;
+  const date = document.getElementById('wd_date')?.value;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) { alert('퇴원일을 선택해주세요!'); return; }
+  const orig = s.cls;
+  // 결제 알람 해제 (회차 숫자는 복귀 대비 그대로 둠)
+  if (payAlarms[sessionKey(id, orig)]) {
+    delete payAlarms[sessionKey(id, orig)];
+    savePayAlarms();
+    cloudSaveSession(id, orig);
+  }
+  s.cls = `퇴원:${orig}:${date}`;
+  saveStudents();
+  cloudSaveStudent(s);
+  closeModalDirect();
+  renderStudentsView();
+  renderClassChips();
+  showSyncStatus(`🗂️ ${s.name} 학생 퇴원 처리 완료 (기록 보관)`, '#1e7a4a');
+}
+function openReinstateModal(id) {
+  const s = students.find(x => x.id === id);
+  if (!s || !isWithdrawn(s)) return;
+  const w = withdrawInfo(s);
+  document.getElementById('modalTitle').textContent = `↩️ ${s.name} 복귀`;
+  document.getElementById('modalBody').innerHTML = `
+    <div style="font-size:13px;color:#666;margin-bottom:12px">${w.date?fmtDateDisplay(w.date)+' 퇴원 · ':''}다니던 반: ${w.origCls||'-'}</div>
+    <div class="form-group"><label>복귀할 반</label>
+      <select class="form-input" id="rs_cls">
+        ${CLASS_NAMES.map(c=>`<option value="${c}" ${c===w.origCls?'selected':''}>${CLASS_CONFIG[c].icon} ${c}</option>`).join('')}
+      </select></div>
+    <div style="font-size:12px;color:#666;margin-top:10px">같은 반으로 복귀하면 수업 회차가 퇴원 전 숫자에 이어서 세어져요.</div>
+    <div style="display:flex;gap:8px;margin-top:16px;justify-content:flex-end">
+      <button class="btn btn-outline" onclick="closeModalDirect()">취소</button>
+      <button class="btn btn-success" onclick="confirmReinstate('${id}')">복귀</button>
+    </div>`;
+  document.getElementById('modalOverlay').classList.add('open');
+}
+function confirmReinstate(id) {
+  const s = students.find(x => x.id === id);
+  if (!s || !isWithdrawn(s)) return;
+  const cls = document.getElementById('rs_cls')?.value;
+  if (!cls || !CLASS_CONFIG[cls]) { alert('복귀할 반을 선택해주세요!'); return; }
+  s.cls = cls;
+  saveStudents();
+  cloudSaveStudent(s);
+  closeModalDirect();
+  renderStudentsView();
+  renderClassChips();
+  showSyncStatus(`↩️ ${s.name} 학생이 ${cls}으로 복귀했어요`, '#1e7a4a');
+}
+
 function exportStudentsExcel() {
   // CSV로 내보내기 (엑셀에서 열 수 있음)
-  const headers = ['이름','학교','학년','학부모연락처','교재/출판사','배정반','등록일','수강기간'];
-  const rows = students.map(s=>[
-    s.name, s.school||'', s.grade||'', s.contact||'',
-    s.textbook||'', s.cls||'', s.enrollDate||'', calcDuration(s.enrollDate)
-  ]);
+  const headers = ['이름','학교','학년','학부모연락처','교재/출판사','배정반','상태','등록일','퇴원일','수강기간','총 출석'];
+  const ordered = [...students.filter(s=>!isWithdrawn(s)), ...students.filter(isWithdrawn)];
+  const rows = ordered.map(s=>{
+    const w = isWithdrawn(s) ? withdrawInfo(s) : null;
+    return [
+      s.name, s.school||'', s.grade||'', s.contact||'',
+      s.textbook||'', w ? w.origCls : (s.cls||''), w ? '퇴원' : '재원', s.enrollDate||'', w ? w.date : '',
+      calcDuration(s.enrollDate, w ? (w.date||null) : null), getAllAttendance(s.id).count + '회'
+    ];
+  });
   const csv = [headers,...rows].map(r=>r.map(c=>`"${c}"`).join(',')).join('\n');
   const blob = new Blob(['\uFEFF'+csv],{type:'text/csv;charset=utf-8'});
   const a = document.createElement('a');
@@ -1692,11 +2306,15 @@ function exportStudentsExcel() {
 
 function printStudents() {
   const win = window.open('','_blank');
-  const rows = students.map((s,i)=>`<tr>
+  const ordered = [...students.filter(s=>!isWithdrawn(s)), ...students.filter(isWithdrawn)];
+  const rows = ordered.map((s,i)=>{
+    const w = isWithdrawn(s) ? withdrawInfo(s) : null;
+    return `<tr${w?' style="color:#888"':''}>
     <td>${i+1}</td><td>${s.name}</td><td>${s.school||''}</td><td>${s.grade||''}</td>
-    <td>${s.contact||''}</td><td>${s.textbook||''}</td><td>${s.cls||''}</td>
-    <td>${s.enrollDate||''}</td><td>${calcDuration(s.enrollDate)}</td>
-  </tr>`).join('');
+    <td>${s.contact||''}</td><td>${s.textbook||''}</td><td>${w ? w.origCls : (s.cls||'')}</td>
+    <td>${w ? '퇴원' : '재원'}</td><td>${s.enrollDate||''}</td><td>${w ? w.date : ''}</td>
+    <td>${calcDuration(s.enrollDate, w ? (w.date||null) : null)}</td>
+  </tr>`;}).join('');
   win.document.write(`<!DOCTYPE html><html lang="ko"><head><meta charset="UTF-8">
     <title>학생 명단 — 탑클래스 입시영어</title>
     <style>body{font-family:'맑은 고딕',sans-serif;padding:20px;}
@@ -1708,9 +2326,9 @@ function printStudents() {
     tr:nth-child(even) td{background:#f9f9f9;}
     @media print{button{display:none}}</style></head><body>
     <h2>탑클래스 입시영어 — 학생 명단</h2>
-    <div class="sub">출력일: ${new Date().toLocaleDateString('ko-KR')} · 총 ${students.length}명</div>
+    <div class="sub">출력일: ${new Date().toLocaleDateString('ko-KR')} · 재원 ${students.filter(s=>!isWithdrawn(s)).length}명 · 퇴원 ${students.filter(isWithdrawn).length}명</div>
     <button onclick="window.print()" style="margin-bottom:12px;padding:6px 14px;background:#0f1923;color:#fff;border:none;border-radius:4px;cursor:pointer">🖨️ 인쇄</button>
-    <table><thead><tr><th>#</th><th>이름</th><th>학교</th><th>학년</th><th>학부모연락처</th><th>교재</th><th>배정반</th><th>등록일</th><th>수강기간</th></tr></thead>
+    <table><thead><tr><th>#</th><th>이름</th><th>학교</th><th>학년</th><th>학부모연락처</th><th>교재</th><th>배정반</th><th>상태</th><th>등록일</th><th>퇴원일</th><th>수강기간</th></tr></thead>
     <tbody>${rows}</tbody></table></body></html>`);
   win.document.close();
 }
@@ -1825,9 +2443,8 @@ function deleteStudent(id){
   if(!confirm(`"${s?.name}" 학생을 삭제할까요?`))return;
   students=students.filter(s=>s.id!==id);
   for(const ds of Object.keys(lessons))for(const cls of Object.keys(lessons[ds]))delete lessons[ds][cls][id];
-  delete receipts[id];
   CLASS_NAMES.forEach(cls => { delete sessionTotals[sessionKey(id,cls)]; delete payAlarms[sessionKey(id,cls)]; });
-  saveStudents();saveLessons();saveReceipts();saveSessionTotals();savePayAlarms();
+  saveStudents();saveLessons();saveSessionTotals();savePayAlarms();
   cloudSaveStudent(id, true);
   renderStudentsView();
 }
@@ -2005,7 +2622,7 @@ function renderSchedule() {
     const cs = students.filter(s=>s.cls===c);
     const recorded = cs.filter(s=>{const cell=lessons[ds]?.[c]?.[s.id];return cell&&cell.attendance;}).length;
     return `<div class="timeline-item" onclick="openClass('${c}')">
-      <div class="timeline-time">${cfg.time||'시간 미정'}</div>
+      <div class="timeline-time">${timeForDay(cfg.time,dow)||'시간 미정'}</div>
       <div style="flex:1">
         <div class="timeline-name">${cfg.icon} ${c}</div>
         <div class="timeline-count">학생 ${cs.length}명 · 출석 ${recorded}명 완료</div>
@@ -2148,6 +2765,7 @@ function renderMonthly() {
 function renderPaymentStatus() {
   const paid = [], unpaid = [];
   for(const s of students) {
+    if(isWithdrawn(s)) continue;
     const key = sessionKey(s.id, s.cls);
     const total = getTotal(s.id, s.cls);
     const hasAlarm = !!payAlarms[key];
@@ -2306,6 +2924,8 @@ function logSMS(sid, type, text, cls) {
   }
   smsLog[sid].push(entry);
   save('tc_smslog', smsLog);
+  apiPost({ action:'addSmsLog', studentId:sid, type:entry.type, date:entry.date, cls:entry.cls || '', text:entry.text, ts:Date.now() })
+    .catch(() => showSyncStatus('⚠️ 문자 이력 저장 실패 (로컬만)', '#c9972a'));
 }
 function getSmsCount(sid) {
   // '결제확인'은 문자가 아니라 기준점 기록이므로 제외
@@ -2518,6 +3138,7 @@ function renderSmsTab() {
     </div>
     <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px">
       <button class="btn btn-success" onclick="openBroadcastModal()">📢 공지 문자 일괄 발송</button>
+      <button class="btn btn-outline" onclick="openHolidayModal()">🗓️ 월별 휴강 안내 문자</button>
       <button class="btn" style="background:var(--accent);color:#fff" onclick="sendAllPaymentSMS()">
         🚩 결제알람 일괄 발송 (전체 ${totalAlarm}명 / 발송가능 ${sendableAlarm}명)
       </button>
@@ -2573,6 +3194,7 @@ function confirmPayment(sid, cls) {
 }
 
 // ── 메모 기능 ──
+function saveMemos() { save('tc_memos', memos); cloudSaveSetting('memos', JSON.stringify(memos)); }
 function saveMemo(sid, val) {
   memos[sid] = val;
   saveMemos();
@@ -2604,36 +3226,90 @@ function addSchoolPrompt() {
 // ═══════════════════════════════════════
 // 보강 수업 관리
 // ═══════════════════════════════════════
-function addExtraClass() {
+function addExtraClass() { openMakeupModal(); }
+
+// 보강 학생 고르기 창 — 그 날 정규 수업이 없는 반의 학생을 반별로 보여줌
+function openMakeupModal() {
   const ds=fmtDate(selectedDate);
   const dow=selectedDate.getDay();
-  const scheduled=CLASS_NAMES.filter(c=>CLASS_CONFIG[c].days.includes(dow));
-  const existing=extraClasses[ds]||[];
-  const available=CLASS_NAMES.filter(c=>!scheduled.includes(c)&&!existing.includes(c));
-  if(!available.length){ alert('추가할 수 있는 보강 수업이 없습니다.\n(이미 모든 반이 배정되어 있어요)'); return; }
-  const list=available.map((c,i)=>`${i+1}. ${CLASS_CONFIG[c].icon} ${c}`).join('\n');
-  const pick=prompt(`📌 ${fmtDateKo(ds)} 보강 수업 추가\n\n번호를 입력하세요:\n${list}`);
-  if(!pick) return;
-  const idx=parseInt(pick)-1;
-  if(isNaN(idx)||idx<0||idx>=available.length){ alert('올바른 번호를 입력해주세요.'); return; }
-  const cls=available[idx];
-  if(!extraClasses[ds]) extraClasses[ds]=[];
-  extraClasses[ds].push(cls);
-  saveExtraClasses();
-  renderClassChips();
-  renderHome();
-  renderCalendar();
+  const extraMap=getExtraMap(ds);
+  const groups=CLASS_NAMES
+    .filter(c=>!CLASS_CONFIG[c].days.includes(dow))
+    .map(c=>({c, list:students.filter(s=>s.cls===c)}))
+    .filter(g=>g.list.length);
+  if(!groups.length){ alert('이 날은 모든 반이 정규 수업이라 보강을 넣을 학생이 없어요.'); return; }
+  document.getElementById('modalTitle').textContent=`🔄 ${fmtDateKo(ds)} 보강 학생`;
+  document.getElementById('modalBody').innerHTML=`
+    <div style="font-size:12px;color:#666;margin-bottom:10px">보강할 학생을 체크하세요. 출석을 찍으면 그 학생의 원래 반 회차로 세어져요.</div>
+    <div style="max-height:55vh;overflow:auto;border:1.5px solid var(--border);border-radius:8px;padding:6px 12px">
+      ${groups.map(g=>`
+        <div style="margin:8px 0 4px;font-weight:700;font-size:13px">
+          <span class="class-dot" style="background:${CLASS_CONFIG[g.c].color};display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px"></span>${CLASS_CONFIG[g.c].icon} ${g.c}
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:4px 14px;padding-left:14px">
+          ${g.list.map(s=>`<label style="display:flex;align-items:center;gap:5px;font-size:13px;cursor:pointer;padding:3px 0">
+            <input type="checkbox" class="mk-chk" data-cls="${g.c}" value="${s.id}" ${(extraMap[g.c]||[]).includes(s.id)?'checked':''} style="width:15px;height:15px">${s.name}</label>`).join('')}
+        </div>`).join('')}
+    </div>
+    <div style="display:flex;gap:8px;margin-top:16px;justify-content:flex-end">
+      <button class="btn btn-outline" onclick="closeModalDirect()">취소</button>
+      <button class="btn btn-primary" onclick="saveMakeupStudents()">저장</button>
+    </div>`;
+  document.getElementById('modalOverlay').classList.add('open');
+}
+
+function saveMakeupStudents() {
+  const ds=fmtDate(selectedDate);
+  const before=getExtraMap(ds);
+  const picked={};
+  document.querySelectorAll('.mk-chk').forEach(ch=>{ if(ch.checked)(picked[ch.dataset.cls]=picked[ch.dataset.cls]||[]).push(ch.value); });
+  // 기록이 있는 학생은 체크를 풀어도 빠지지 않음
+  const kept=[];
+  for(const [c,ids] of Object.entries(before)){
+    for(const id of ids){
+      if(!(picked[c]||[]).includes(id) && lessonCellHasData(lessons[ds]?.[c]?.[id])){
+        (picked[c]=picked[c]||[]).push(id);
+        kept.push(students.find(s=>s.id===id)?.name||id);
+      }
+    }
+  }
+  const allCls=new Set([...Object.keys(before),...Object.keys(picked)]);
+  allCls.forEach(c=>setExtraStudents(ds,c,picked[c]||[]));
+  closeModalDirect();
+  if(kept.length) alert(`${kept.join(', ')} 학생은 이 날 출결·진도 기록이 있어서 보강에서 뺄 수 없어요.\n빼려면 먼저 출결을 '선택'으로 바꾸고 진도·숙제·수납 칸을 비워 주세요.`);
+  refreshAfterMakeupChange();
+}
+
+function removeMakeupStudent(sid) {
+  const ds=fmtDate(selectedDate);
+  const s=students.find(x=>x.id===sid);
+  if(lessonCellHasData(lessons[ds]?.[currentClass]?.[sid])){
+    alert(`${s?.name||''} 학생은 이 날 출결·진도 기록이 있어서 보강에서 뺄 수 없어요.\n빼려면 먼저 출결을 '선택'으로 바꾸고 진도·숙제·수납 칸을 비워 주세요.`);
+    return;
+  }
+  if(!confirm(`${s?.name||''} 학생의 ${fmtDateKo(ds)} 보강을 취소할까요?`)) return;
+  const ids=(getExtraMap(ds)[currentClass]||[]).filter(id=>id!==sid);
+  setExtraStudents(ds,currentClass,ids);
+  refreshAfterMakeupChange();
 }
 
 function removeExtraClass(cls) {
   const ds=fmtDate(selectedDate);
-  if(!confirm(`${CLASS_CONFIG[cls]?.icon||''} ${cls} 보강 수업을 제거할까요?\n(기록된 출결/진도 데이터는 유지됩니다)`)) return;
-  extraClasses[ds]=(extraClasses[ds]||[]).filter(c=>c!==cls);
-  if(!extraClasses[ds].length) delete extraClasses[ds];
-  saveExtraClasses();
-  if(currentClass===cls) { currentView='calendar'; renderHome(); }
-  renderClassChips();
+  const ids=getExtraMap(ds)[cls]||[];
+  const withData=ids.filter(id=>lessonCellHasData(lessons[ds]?.[cls]?.[id]));
+  if(!confirm(`${CLASS_CONFIG[cls]?.icon||''} ${cls} ${fmtDateKo(ds)} 보강을 모두 취소할까요?`+(withData.length?`\n(출결·진도 기록이 있는 ${withData.length}명은 그대로 남아요)`:''))) return;
+  setExtraStudents(ds,cls,withData);
+  refreshAfterMakeupChange();
+}
+
+function refreshAfterMakeupChange() {
+  const ds=fmtDate(selectedDate);
   renderCalendar();
+  if(currentView==='class' && currentClass && !getExtraMap(ds)[currentClass] && !CLASS_CONFIG[currentClass].days.includes(selectedDate.getDay())){
+    currentView='calendar'; renderClassChips(); renderHome(); return;
+  }
+  renderClassChips();
+  if(currentView==='class') renderClassView(); else renderHome();
 }
 
 // INIT
